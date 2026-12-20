@@ -1,0 +1,1709 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SimTrack Web — Static iPhone-to-PC Head Tracker</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- PeerJS for Serverless WebRTC DataChannel & Media Streaming -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <!-- Three.js for 3D Racing Helmet Orientation Visualizer -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <!-- Inter & JetBrains Mono Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace']
+          },
+          colors: {
+            cockpit: {
+              bg: '#0b0e14',
+              card: '#151a23',
+              panel: '#0f131a',
+              border: '#252d3d',
+              emerald: '#10b981',
+              cyan: '#06b6d4',
+              amber: '#f59e0b',
+              rose: '#f43f5e'
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    body {
+      background-color: #0b0e14;
+      color: #e2e8f0;
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior-y: none;
+    }
+
+    /* Custom tactical range sliders */
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 6px;
+      background: #252d3d;
+      border-radius: 9999px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #06b6d4;
+      cursor: pointer;
+      border: 2px solid #0b0e14;
+      box-shadow: 0 0 8px rgba(6, 182, 212, 0.55);
+    }
+
+    /* Clean scrollbar */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0b0e14; }
+    ::-webkit-scrollbar-thumb { background: #252d3d; border-radius: 3px; }
+  </style>
+</head>
+<body class="min-h-screen font-sans antialiased selection:bg-cyan-500/30 selection:text-cyan-200">
+
+  <!-- ========================================================= -->
+  <!-- TOAST NOTIFICATION BANNER (No alert() or confirm())       -->
+  <!-- ========================================================= -->
+  <div id="toastBox" class="fixed top-4 right-4 left-4 sm:left-auto sm:w-96 z-50 pointer-events-none flex flex-col gap-2"></div>
+
+  <!-- ========================================================= -->
+  <!-- FULL-SCREEN OLED BLACKOUT OVERLAY (Phone Battery Saver)   -->
+  <!-- ========================================================= -->
+  <div id="oledOverlay" class="hidden fixed inset-0 bg-black z-50 flex flex-col items-center justify-center text-center p-6 select-none cursor-pointer">
+    <div id="oledDriftBox" class="transition-transform duration-1000">
+      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-neutral-800 bg-neutral-950 mb-3">
+        <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+        <span class="text-xs font-mono text-neutral-500">6DoF TRACKING ACTIVE</span>
+      </div>
+      <p class="text-neutral-600 text-sm font-medium">OLED Blackout Mode — Saving Battery &amp; Heat</p>
+      <p class="text-neutral-700 text-xs mt-2">Double-tap anywhere to wake cockpit UI</p>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- OBS CLEAN FULL-BLEED CAMERA FEED OVERLAY (&obs=1)         -->
+  <!-- ========================================================= -->
+  <div id="obsCleanOverlay" class="hidden fixed inset-0 bg-black z-40 overflow-hidden">
+    <video id="obsFullVideo" autoplay playsinline muted class="w-screen h-screen object-cover transform -scale-x-100"></video>
+    <div id="obsWaitingBanner" class="absolute inset-0 flex flex-col items-center justify-center bg-cockpit-bg/90 text-center p-6">
+      <div class="w-10 h-10 border-2 border-cyan-500 border-t-transparent rounded-full animate-spin mb-4"></div>
+      <h2 class="text-lg font-bold text-slate-100">Waiting for iPhone Camera Stream...</h2>
+      <p id="obsWaitingSub" class="text-xs font-mono text-slate-400 mt-1">Ensure "Stream Camera for OBS" is enabled on your iPhone</p>
+    </div>
+    <button id="exitObsCleanBtn" class="absolute top-3 right-3 opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity px-3 py-1.5 rounded-lg bg-black/80 border border-slate-700 text-xs font-semibold text-slate-200">
+      Exit Clean View (ESC)
+    </button>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MAIN APPLICATION SHELL                                    -->
+  <!-- ========================================================= -->
+  <div id="appShell" class="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-6">
+
+    <!-- Top Navigation & Role Switcher -->
+    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 mb-5 border-b border-cockpit-border">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500/20 to-cyan-500/20 border border-cyan-500/40 flex items-center justify-center shadow-inner">
+            <!-- Racing Helmet / Crosshair SVG -->
+            <svg class="w-5 h-5 text-cyan-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 3a9 9 0 00-9 9v3a3 3 0 003 3h3l2 3h6a3 3 0 003-3v-3a9 9 0 00-8-8.94Z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 11h7.5M13 14h7" />
+            </svg>
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <h1 class="text-base sm:text-lg font-extrabold tracking-tight text-white">SimTrack <span class="text-cyan-400">Web</span></h1>
+              <span class="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-md bg-cockpit-card border border-cockpit-border text-slate-400">Static 6DoF</span>
+            </div>
+            <p class="text-xs text-slate-400">Serverless iPhone MediaPipe GPU Head Tracker for OpenTrack</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Two-Mode Segmented Role Switcher -->
+      <div class="grid grid-cols-2 p-1 rounded-xl bg-cockpit-panel border border-cockpit-border w-full sm:w-auto">
+        <button id="tabPhoneBtn" type="button" class="flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <rect x="7" y="2" width="10" height="20" rx="2" />
+            <circle cx="12" cy="18" r="1" />
+          </svg>
+          <span>iPhone Tracker</span>
+        </button>
+        <button id="tabPcBtn" type="button" class="flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="3" width="20" height="14" rx="2" />
+            <path d="M8 21h8M12 17v4" />
+          </svg>
+          <span>PC Receiver</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- ========================================================= -->
+    <!-- VIEW 1: PHONE TRACKER (SENDER MODE)                       -->
+    <!-- ========================================================= -->
+    <section id="phoneView" class="hidden">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+        <!-- Left Column: Camera Preview, Pairing Code & Primary Actions -->
+        <div class="lg:col-span-5 flex flex-col gap-4">
+
+          <!-- Pairing Room Card -->
+          <div class="bg-cockpit-card border border-cockpit-border rounded-2xl p-4 shadow-lg">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Room Pairing Code</span>
+              <span id="senderP2pBadge" class="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+                <span id="senderP2pDot" class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+                <span id="senderP2pText">Signaling...</span>
+              </span>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <input id="senderCodeInput" type="text" maxlength="10"
+                class="w-full bg-cockpit-panel border border-cockpit-border focus:border-cyan-500 rounded-xl px-3 py-2.5 font-mono text-xl font-bold tracking-widest uppercase text-cyan-400 outline-none text-center"
+                value="" aria-label="Room Pairing Code" />
+              <button id="applySenderCodeBtn" type="button"
+                class="px-3.5 py-2.5 rounded-xl bg-cockpit-panel hover:bg-slate-800 border border-cockpit-border text-xs font-semibold text-slate-200 shrink-0 transition">
+                Set Code
+              </button>
+              <button id="newRandomCodeBtn" type="button" title="Generate New Code"
+                class="p-2.5 rounded-xl bg-cockpit-panel hover:bg-slate-800 border border-cockpit-border text-slate-300 shrink-0 transition">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
+              </button>
+            </div>
+            <p class="text-[11px] text-slate-400 mt-2">
+              Enter this code in <strong class="text-slate-200">PC Receiver</strong> mode on your computer. You can edit &amp; reuse a fixed code for OBS.
+            </p>
+
+            <!-- Toggle raw video streaming for OBS Clean Feed -->
+            <label class="mt-3 pt-3 border-t border-cockpit-border/70 flex items-center justify-between cursor-pointer select-none">
+              <div>
+                <span class="text-xs font-semibold text-slate-200 block">Stream Camera Video (OBS Mode)</span>
+                <span class="text-[11px] text-slate-400">Off = ultra-light telemetry only &bull; On = sends camera to OBS</span>
+              </div>
+              <input id="streamVideoToggle" type="checkbox" class="w-5 h-5 accent-cyan-500 rounded cursor-pointer" />
+            </label>
+          </div>
+
+          <!-- Camera Viewport + HUD -->
+          <div class="bg-cockpit-card border border-cockpit-border rounded-2xl p-3 shadow-lg">
+            <div class="relative w-full aspect-[4/3] rounded-xl overflow-hidden bg-cockpit-panel border border-cockpit-border">
+              <video id="phoneVideo" autoplay playsinline muted class="w-full h-full object-cover transform -scale-x-100"></video>
+
+              <!-- Reticle overlay -->
+              <div class="pointer-events-none absolute inset-0 flex items-center justify-center opacity-35">
+                <div class="w-24 h-24 rounded-full border border-dashed border-cyan-400"></div>
+                <div class="absolute w-4 h-[1px] bg-cyan-400"></div>
+                <div class="absolute h-4 w-[1px] bg-cyan-400"></div>
+              </div>
+
+              <!-- Idle overlay -->
+              <div id="cameraIdleBanner" class="absolute inset-0 flex flex-col items-center justify-center bg-cockpit-panel/90 p-4 text-center">
+                <svg class="w-10 h-10 text-slate-500 mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                </svg>
+                <p id="cameraStatusMsg" class="text-xs font-medium text-slate-300">Front Selfie Camera Ready (640&times;480 @ 60fps)</p>
+                <p class="text-[11px] text-slate-500 mt-1">Runs 100% locally on your iPhone GPU via MediaPipe</p>
+              </div>
+
+              <!-- Live HUD bar -->
+              <div class="absolute bottom-2 left-2 right-2 flex items-center justify-between px-2.5 py-1 rounded-lg bg-black/70 backdrop-blur-sm border border-white/10 text-[11px] font-mono">
+                <span id="phoneFpsBadge" class="text-emerald-400 font-semibold">0 FPS</span>
+                <span id="faceLockBadge" class="text-slate-300">No Face</span>
+                <span id="peerCountBadge" class="text-cyan-400">0 PCs</span>
+              </div>
+            </div>
+
+            <!-- Primary Sim Racing Action Buttons -->
+            <div class="grid grid-cols-2 gap-2.5 mt-3">
+              <button id="startTrackingBtn" type="button"
+                class="col-span-2 py-3.5 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-600 hover:from-emerald-400 hover:to-cyan-500 active:scale-[0.99] text-slate-950 font-extrabold text-sm tracking-wide shadow-lg shadow-emerald-500/10 transition flex items-center justify-center gap-2">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                <span id="startTrackingBtnLabel">Start Camera &amp; Tracking</span>
+              </button>
+
+              <button id="recenterBtn" type="button"
+                class="py-3 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-bold text-xs sm:text-sm transition flex items-center justify-center gap-1.5">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="3" />
+                  <path stroke-linecap="round" d="M12 2v4m0 12v4M2 12h4m12 0h4" />
+                </svg>
+                <span>Recenter View</span>
+              </button>
+
+              <button id="oledBtn" type="button"
+                class="py-3 px-3 rounded-xl bg-cockpit-panel hover:bg-slate-800 border border-cockpit-border text-slate-200 font-bold text-xs sm:text-sm transition flex items-center justify-center gap-1.5">
+                <svg class="w-4 h-4 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+                </svg>
+                <span>OLED Blackout</span>
+              </button>
+            </div>
+
+            <!-- HTTPS Error Helper Box (hidden unless needed) -->
+            <div id="cameraErrorBox" class="hidden mt-3 p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-xs text-rose-200">
+              <strong class="block font-bold text-rose-300 mb-1">Camera Access Blocked</strong>
+              <p id="cameraErrorDetail">iOS Safari requires an <code>https://</code> URL (such as GitHub Pages, Netlify, or Cloudflare Pages) or <code>localhost</code> to access the front camera.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column: Live 6DoF Readout, Axis Controls, Gain & Deadzone -->
+        <div class="lg:col-span-7 flex flex-col gap-4">
+
+          <!-- Live 6DoF Compact Telemetry Grid -->
+          <div class="bg-cockpit-card border border-cockpit-border rounded-2xl p-4 shadow-lg">
+            <div class="flex items-center justify-between mb-3">
+              <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">Live 6DoF Output Telemetry</h2>
+              <span class="text-[11px] font-mono text-slate-400">Units: deg (&deg;) / cm</span>
+            </div>
+            <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center font-mono">
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-2.5">
+                <span class="text-[10px] uppercase text-slate-400 block">Yaw</span>
+                <span id="sYaw" class="text-sm sm:text-base font-bold text-emerald-400">0.0&deg;</span>
+              </div>
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-2.5">
+                <span class="text-[10px] uppercase text-slate-400 block">Pitch</span>
+                <span id="sPitch" class="text-sm sm:text-base font-bold text-emerald-400">0.0&deg;</span>
+              </div>
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-2.5">
+                <span class="text-[10px] uppercase text-slate-400 block">Roll</span>
+                <span id="sRoll" class="text-sm sm:text-base font-bold text-cyan-400">0.0&deg;</span>
+              </div>
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-2.5">
+                <span class="text-[10px] uppercase text-slate-400 block">X</span>
+                <span id="sX" class="text-sm sm:text-base font-bold text-slate-200">0.0</span>
+              </div>
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-2.5">
+                <span class="text-[10px] uppercase text-slate-400 block">Y</span>
+                <span id="sY" class="text-sm sm:text-base font-bold text-slate-200">0.0</span>
+              </div>
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-2.5">
+                <span class="text-[10px] uppercase text-slate-400 block">Z</span>
+                <span id="sZ" class="text-sm sm:text-base font-bold text-slate-200">0.0</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sim Racing Tuning & Axis Matrix -->
+          <div class="bg-cockpit-card border border-cockpit-border rounded-2xl p-4 shadow-lg flex-1">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">Sim Racing Axis Matrix &amp; Response</h2>
+                <p class="text-[11px] text-slate-400">Lock unused axes for steady apex spotting on long straights</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <button id="presetSimRacingBtn" type="button"
+                  class="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-semibold transition">
+                  Yaw + Pitch Only (Sim Racing)
+                </button>
+                <button id="presetFull6DofBtn" type="button"
+                  class="px-3 py-1.5 rounded-lg bg-cockpit-panel hover:bg-slate-800 border border-cockpit-border text-slate-300 text-xs font-semibold transition">
+                  Full 6DoF
+                </button>
+              </div>
+            </div>
+
+            <!-- 6-Axis Enable & Invert Checkboxes -->
+            <div id="axisCheckboxGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 mb-4"></div>
+
+            <!-- Sliders: Gain & Deadzone -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-cockpit-border">
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-3">
+                <div class="flex justify-between text-xs mb-2">
+                  <span class="font-semibold text-slate-300">Sensitivity Gain</span>
+                  <span id="gainReadout" class="font-mono font-bold text-cyan-400">1.2x</span>
+                </div>
+                <input id="gainSlider" type="range" min="0.5" max="3.0" step="0.1" value="1.2" class="w-full" />
+                <div class="flex justify-between text-[10px] font-mono text-slate-500 mt-1">
+                  <span>0.5x</span>
+                  <span>1.5x</span>
+                  <span>3.0x</span>
+                </div>
+              </div>
+
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-3">
+                <div class="flex justify-between text-xs mb-2">
+                  <span class="font-semibold text-slate-300">Center Deadzone</span>
+                  <span id="deadzoneReadout" class="font-mono font-bold text-emerald-400">0.5&deg;</span>
+                </div>
+                <input id="deadzoneSlider" type="range" min="0" max="3.0" step="0.1" value="0.5" class="w-full" />
+                <div class="flex justify-between text-[10px] font-mono text-slate-500 mt-1">
+                  <span>0.0&deg; (Raw)</span>
+                  <span>1.5&deg;</span>
+                  <span>3.0&deg;</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================================= -->
+    <!-- VIEW 2: PC RECEIVER / OPENTRACK BRIDGE MODE               -->
+    <!-- ========================================================= -->
+    <section id="pcView" class="hidden">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+
+        <!-- Top / Left Column: Pairing Connection + 3D Helmet Telemetry Visualizer -->
+        <div class="lg:col-span-7 flex flex-col gap-4">
+
+          <!-- Pairing Connection Bar -->
+          <div class="bg-cockpit-card border border-cockpit-border rounded-2xl p-4 shadow-lg">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">Connect to iPhone Sender</h2>
+                <p class="text-xs text-slate-400">Enter the Room Code displayed on your iPhone browser</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <span id="pcPacketHzBadge" class="text-xs font-mono px-2.5 py-1 rounded-lg bg-cockpit-panel border border-cockpit-border text-cyan-400 font-semibold">0 Hz</span>
+                <span id="pcP2pBadge" class="inline-flex items-center gap-1.5 text-xs font-mono px-2.5 py-1 rounded-lg bg-cockpit-panel border border-cockpit-border text-slate-300">
+                  <span id="pcP2pDot" class="w-2 h-2 rounded-full bg-slate-500"></span>
+                  <span id="pcP2pText">Disconnected</span>
+                </span>
+              </div>
+            </div>
+
+            <div class="flex flex-col sm:flex-row gap-2">
+              <input id="pcJoinCodeInput" type="text" maxlength="10" placeholder="ENTER CODE (e.g. APEX42)"
+                class="flex-1 bg-cockpit-panel border border-cockpit-border focus:border-cyan-500 rounded-xl px-4 py-2.5 font-mono text-lg font-bold tracking-widest uppercase text-white outline-none" />
+              <button id="pcConnectBtn" type="button"
+                class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950 font-extrabold text-sm transition shrink-0">
+                Connect P2P
+              </button>
+              <button id="pcRemoteRecenterBtn" type="button" title="Recenter offset on PC"
+                class="px-3.5 py-2.5 rounded-xl bg-cockpit-panel hover:bg-slate-800 border border-cockpit-border text-xs font-semibold text-slate-200 transition shrink-0">
+                Zero Offset
+              </button>
+            </div>
+          </div>
+
+          <!-- 3D Helmet Visualizer + Live Bars -->
+          <div class="bg-cockpit-card border border-cockpit-border rounded-2xl p-4 shadow-lg flex-1 flex flex-col gap-4">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold uppercase tracking-wider text-slate-400">3D Cockpit Helmet Visualizer</span>
+              <span class="text-[11px] font-mono text-slate-400">Drag canvas to orbit view</span>
+            </div>
+
+            <!-- Responsive Three.js 3D Viewport + Picture-in-Picture Camera Feed -->
+            <div id="helmetCanvasWrap" class="relative w-full h-64 sm:h-72 rounded-xl overflow-hidden bg-cockpit-panel border border-cockpit-border select-none">
+              <canvas id="helmetCanvas" class="block w-full h-full"></canvas>
+
+              <!-- Optional PiP video when iPhone streams camera -->
+              <div id="pcPipWrap" class="hidden absolute bottom-2.5 right-2.5 w-28 sm:w-36 aspect-[4/3] rounded-lg overflow-hidden border border-cyan-500/50 bg-black shadow-lg">
+                <video id="pcPreviewVideo" autoplay playsinline muted class="w-full h-full object-cover transform -scale-x-100"></video>
+                <span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-[9px] font-mono text-emerald-400">CAM LIVE</span>
+              </div>
+
+              <div class="pointer-events-none absolute top-2.5 left-2.5 px-2.5 py-1 rounded-md bg-black/60 border border-white/10 text-[11px] font-mono text-slate-300">
+                6DoF Pose Feed
+              </div>
+            </div>
+
+            <!-- Telemetry Numeric Readouts + Dual-Sided Progress Bars -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 font-mono text-xs">
+              <!-- Yaw -->
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-2.5">
+                <div class="flex justify-between mb-1.5">
+                  <span class="text-slate-400">YAW (Left / Right)</span>
+                  <span id="rYawVal" class="font-bold text-emerald-400">+0.0&deg;</span>
+                </div>
+                <div class="relative h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div class="absolute left-1/2 top-0 bottom-0 w-[1px] bg-slate-500"></div>
+                  <div id="rYawBar" class="absolute top-0 bottom-0 bg-emerald-400 transition-all duration-75" style="left:50%;width:0%"></div>
+                </div>
+              </div>
+
+              <!-- Pitch -->
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-2.5">
+                <div class="flex justify-between mb-1.5">
+                  <span class="text-slate-400">PITCH (Up / Down)</span>
+                  <span id="rPitchVal" class="font-bold text-emerald-400">+0.0&deg;</span>
+                </div>
+                <div class="relative h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div class="absolute left-1/2 top-0 bottom-0 w-[1px] bg-slate-500"></div>
+                  <div id="rPitchBar" class="absolute top-0 bottom-0 bg-emerald-400 transition-all duration-75" style="left:50%;width:0%"></div>
+                </div>
+              </div>
+
+              <!-- Roll -->
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-2.5">
+                <div class="flex justify-between mb-1.5">
+                  <span class="text-slate-400">ROLL (Tilt)</span>
+                  <span id="rRollVal" class="font-bold text-cyan-400">+0.0&deg;</span>
+                </div>
+                <div class="relative h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div class="absolute left-1/2 top-0 bottom-0 w-[1px] bg-slate-500"></div>
+                  <div id="rRollBar" class="absolute top-0 bottom-0 bg-cyan-400 transition-all duration-75" style="left:50%;width:0%"></div>
+                </div>
+              </div>
+
+              <!-- X / Y / Z Translation Summary -->
+              <div class="bg-cockpit-panel border border-cockpit-border rounded-xl p-2.5 flex flex-col justify-between">
+                <div class="flex justify-between text-slate-400 mb-1">
+                  <span>TRANSLATION (cm)</span>
+                  <span class="text-[10px] text-slate-500">X / Y / Z</span>
+                </div>
+                <div class="grid grid-cols-3 gap-1 text-center">
+                  <div class="bg-cockpit-bg rounded px-1.5 py-0.5"><span class="text-slate-500 mr-1">X</span><span id="rXVal" class="text-slate-200 font-bold">0.0</span></div>
+                  <div class="bg-cockpit-bg rounded px-1.5 py-0.5"><span class="text-slate-500 mr-1">Y</span><span id="rYVal" class="text-slate-200 font-bold">0.0</span></div>
+                  <div class="bg-cockpit-bg rounded px-1.5 py-0.5"><span class="text-slate-500 mr-1">Z</span><span id="rZVal" class="text-slate-200 font-bold">0.0</span></div>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- Right Column: Path A (Localhost OpenTrack Bridge) & Path B (Zero-Script OBS Mode) -->
+        <div class="lg:col-span-5 flex flex-col gap-4">
+
+          <!-- PATH A: Localhost OpenTrack WebSocket -> UDP 4242 Bridge -->
+          <div class="bg-cockpit-card border border-cockpit-border rounded-2xl p-4 shadow-lg">
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Path A &bull; Lowest Latency</span>
+              <span id="wsBridgeBadge" class="text-xs font-mono text-slate-400">WS Idle</span>
+            </div>
+            <h3 class="text-sm font-bold text-white mt-2">Localhost OpenTrack UDP Bridge</h3>
+            <p class="text-xs text-slate-400 mt-0.5">
+              Streams raw 48-byte binary packets (<code class="text-cyan-300">&lt;6d</code> little-endian doubles) to OpenTrack (<code class="text-slate-200">UDP over network : 4242</code>). Zero SSL certificates needed!
+            </p>
+
+            <div class="flex gap-2 mt-3">
+              <input id="wsUrlInput" type="text" value="ws://127.0.0.1:8765"
+                class="flex-1 bg-cockpit-panel border border-cockpit-border focus:border-emerald-500 rounded-xl px-3 py-2 font-mono text-xs text-slate-200 outline-none" />
+              <button id="wsToggleBtn" type="button"
+                class="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition shrink-0">
+                Connect WS
+              </button>
+            </div>
+
+            <!-- Expandable 15-Line Python UDP Relay Panel -->
+            <div class="mt-3 border border-cockpit-border rounded-xl overflow-hidden bg-cockpit-panel">
+              <button id="toggleRelayScriptBtn" type="button"
+                class="w-full flex items-center justify-between px-3 py-2.5 text-left text-xs font-semibold text-cyan-300 hover:bg-slate-800/60 transition">
+                <span>Get 15-Line Localhost UDP Relay Script (Cert-Free)</span>
+                <svg id="relayChevron" class="w-4 h-4 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+
+              <div id="relayScriptDrawer" class="hidden px-3 pb-3 border-t border-cockpit-border">
+                <div class="flex items-center justify-between mt-2 mb-1.5">
+                  <span class="text-[11px] text-slate-400 font-mono">pip install websockets &amp;&amp; python relay.py</span>
+                  <button id="copyRelayScriptBtn" type="button"
+                    class="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300 text-[11px] font-semibold transition">
+                    Copy Script
+                  </button>
+                </div>
+                <pre id="pythonRelayCode" class="p-2.5 rounded-lg bg-cockpit-bg border border-cockpit-border text-[11px] font-mono text-slate-300 overflow-x-auto leading-relaxed">import asyncio, socket, websockets
+
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+async def bridge(ws):
+    print("[SimTrack] Browser connected -> UDP 127.0.0.1:4242")
+    async for msg in ws:
+        if isinstance(msg, bytes) and len(msg) == 48:
+            udp.sendto(msg, ("127.0.0.1", 4242))
+
+async def main():
+    print("Listening on ws://127.0.0.1:8765 ...")
+    async with websockets.serve(bridge, "127.0.0.1", 8765):
+        await asyncio.Future()
+
+asyncio.run(main())</pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- PATH B: Zero-Script OBS Browser Source -> OpenTrack NeuralNet -->
+          <div class="bg-cockpit-card border border-cockpit-border rounded-2xl p-4 shadow-lg">
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">Path B &bull; Zero Scripts / Zero Python</span>
+            </div>
+            <h3 class="text-sm font-bold text-white mt-2">OBS Clean Feed &rarr; OpenTrack NeuralNet</h3>
+            <p class="text-xs text-slate-400 mt-0.5">
+              Turn on <strong class="text-slate-200">Stream Camera Video</strong> on your iPhone, paste the URL below into an <strong class="text-slate-200">OBS Browser Source</strong>, click <strong class="text-slate-200">Start Virtual Camera</strong>, and set OpenTrack Input to <strong class="text-slate-200">neuralnet tracker</strong>.
+            </p>
+
+            <div class="mt-3">
+              <label class="text-[11px] font-semibold text-slate-400 block mb-1">Auto-Join OBS Browser Source URL</label>
+              <div class="flex gap-2">
+                <input id="obsUrlBox" type="text" readonly
+                  class="flex-1 bg-cockpit-panel border border-cockpit-border rounded-xl px-3 py-2 font-mono text-[11px] text-cyan-300 outline-none" />
+                <button id="copyObsUrlBtn" type="button"
+                  class="px-3 py-2 rounded-xl bg-cockpit-panel hover:bg-slate-800 border border-cockpit-border text-xs font-semibold text-slate-200 transition shrink-0">
+                  Copy URL
+                </button>
+              </div>
+            </div>
+
+            <button id="enterObsCleanBtn" type="button"
+              class="mt-3 w-full py-2.5 px-4 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 font-bold text-xs transition flex items-center justify-center gap-2">
+              <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+              </svg>
+              <span>Launch OBS Clean Camera View Fullscreen</span>
+            </button>
+          </div>
+
+          <!-- OpenTrack Quick Checklist -->
+          <div class="bg-cockpit-panel border border-cockpit-border rounded-2xl p-3.5 text-xs text-slate-400">
+            <strong class="text-slate-200 block mb-1">OpenTrack Sim Racing Settings:</strong>
+            <ul class="space-y-1 list-disc list-inside text-[11px]">
+              <li><span class="text-slate-300">Input:</span> <code>UDP over network</code> (Port 4242) for Path A, or <code>neuralnet tracker</code> for Path B</li>
+              <li><span class="text-slate-300">Output:</span> <code>freetrack 2.0 Enhanced</code> (Assetto Corsa, BeamNG, AMS2, ETS2, EA WRC)</li>
+              <li><span class="text-slate-300">Filter:</span> <code>Accela</code> + bind a steering wheel button to <code>Center</code></li>
+            </ul>
+          </div>
+
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- APPLICATION LOGIC (ES MODULE)                             -->
+  <!-- ========================================================= -->
+  <script type="module">
+    /* -----------------------------------------------------------
+     * CONSTANTS & PERSISTENT STATE
+     * ----------------------------------------------------------- */
+    const PEER_PREFIX = 'simtrack-v1-';
+    const AXES = ['yaw', 'pitch', 'roll', 'x', 'y', 'z'];
+    const AXIS_META = {
+      yaw:   { label: 'Yaw',   sub: 'Look L/R', unit: '°' },
+      pitch: { label: 'Pitch', sub: 'Look U/D', unit: '°' },
+      roll:  { label: 'Roll',  sub: 'Head Tilt', unit: '°' },
+      x:     { label: 'X Pos', sub: 'Sway L/R', unit: 'cm' },
+      y:     { label: 'Y Pos', sub: 'Heave U/D', unit: 'cm' },
+      z:     { label: 'Z Pos', sub: 'Surge F/B', unit: 'cm' }
+    };
+
+    const DEFAULT_SENDER_CFG = {
+      code: '',
+      streamVideo: false,
+      gain: 1.2,
+      deadzone: 0.5,
+      en:  { yaw: true, pitch: true, roll: false, x: false, y: false, z: false },
+      inv: { yaw: false, pitch: false, roll: false, x: false, y: false, z: false }
+    };
+
+    let senderCfg = loadSenderConfig();
+
+    function loadSenderConfig() {
+      try {
+        const saved = JSON.parse(localStorage.getItem('simtrack_sender_cfg') || 'null');
+        if (saved && typeof saved === 'object') {
+          return {
+            ...DEFAULT_SENDER_CFG,
+            ...saved,
+            en: { ...DEFAULT_SENDER_CFG.en, ...(saved.en || {}) },
+            inv: { ...DEFAULT_SENDER_CFG.inv, ...(saved.inv || {}) }
+          };
+        }
+      } catch (_) {}
+      return structuredClone ? structuredClone(DEFAULT_SENDER_CFG) : JSON.parse(JSON.stringify(DEFAULT_SENDER_CFG));
+    }
+
+    function saveSenderConfig() {
+      try {
+        localStorage.setItem('simtrack_sender_cfg', JSON.stringify(senderCfg));
+      } catch (_) {}
+    }
+
+    function sanitizeCode(raw) {
+      return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+    }
+
+    function generateReadableCode() {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // unambiguous characters
+      let out = '';
+      for (let i = 0; i < 6; i++) {
+        out += chars[Math.floor(Math.random() * chars.length)];
+      }
+      return out;
+    }
+
+    if (!senderCfg.code) {
+      senderCfg.code = generateReadableCode();
+      saveSenderConfig();
+    }
+
+    /* -----------------------------------------------------------
+     * UI HELPERS: TOASTS & CLIPBOARD (iframe/Safari safe)
+     * ----------------------------------------------------------- */
+    function showToast(message, type = 'info') {
+      const box = document.getElementById('toastBox');
+      const el = document.createElement('div');
+      const palette = {
+        info: 'bg-cockpit-card border-cyan-500/50 text-slate-100',
+        success: 'bg-cockpit-card border-emerald-500/60 text-emerald-200',
+        error: 'bg-rose-950/95 border-rose-500/60 text-rose-100'
+      };
+      el.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-xl text-xs font-medium backdrop-blur transition-all duration-300 ${palette[type] || palette.info}`;
+      el.textContent = message;
+      box.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(-6px)';
+        setTimeout(() => el.remove(), 300);
+      }, 3400);
+    }
+
+    function copyTextSafe(text, label = 'Copied to clipboard') {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch (_) {}
+      document.body.removeChild(ta);
+      if (ok) {
+        showToast(label, 'success');
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text)
+          .then(() => showToast(label, 'success'))
+          .catch(() => showToast('Select and copy manually', 'error'));
+      }
+    }
+
+    /* -----------------------------------------------------------
+     * ROLE SWITCHER & QUERY PARAMETER ROUTING (?join=CODE&obs=1)
+     * ----------------------------------------------------------- */
+    const urlParams = new URLSearchParams(window.location.search);
+    const paramJoin = sanitizeCode(urlParams.get('join') || '');
+    const paramObs = urlParams.get('obs') === '1';
+
+    let currentRole = 'phone';
+    const isLikelyMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+
+    if (paramJoin) {
+      currentRole = 'pc';
+    } else {
+      const savedRole = localStorage.getItem('simtrack_role');
+      currentRole = savedRole || (isLikelyMobile ? 'phone' : 'pc');
+    }
+
+    const phoneView = document.getElementById('phoneView');
+    const pcView = document.getElementById('pcView');
+    const tabPhoneBtn = document.getElementById('tabPhoneBtn');
+    const tabPcBtn = document.getElementById('tabPcBtn');
+
+    function setRole(role) {
+      currentRole = role;
+      try { localStorage.setItem('simtrack_role', role); } catch (_) {}
+
+      const activeCls = ['bg-gradient-to-r', 'from-cyan-500/25', 'to-emerald-500/25', 'text-white', 'border', 'border-cyan-500/40', 'shadow'];
+      const inactiveCls = ['text-slate-400', 'hover:text-slate-200'];
+
+      if (role === 'phone') {
+        phoneView.classList.remove('hidden');
+        pcView.classList.add('hidden');
+        tabPhoneBtn.classList.add(...activeCls);
+        tabPhoneBtn.classList.remove(...inactiveCls);
+        tabPcBtn.classList.remove(...activeCls);
+        tabPcBtn.classList.add(...inactiveCls);
+        ensureSenderPeer();
+      } else {
+        pcView.classList.remove('hidden');
+        phoneView.classList.add('hidden');
+        tabPcBtn.classList.add(...activeCls);
+        tabPcBtn.classList.remove(...inactiveCls);
+        tabPhoneBtn.classList.remove(...activeCls);
+        tabPhoneBtn.classList.add(...inactiveCls);
+        initThreeHelmetIfNeeded();
+        resizeThreeHelmet();
+        updateObsShareUrl();
+      }
+    }
+
+    tabPhoneBtn.addEventListener('click', () => setRole('phone'));
+    tabPcBtn.addEventListener('click', () => setRole('pc'));
+
+    /* ===========================================================
+     * PART 1: IPHONE SENDER MODE (MediaPipe GPU + PeerJS Host)
+     * =========================================================== */
+    const senderCodeInput = document.getElementById('senderCodeInput');
+    const streamVideoToggle = document.getElementById('streamVideoToggle');
+    const gainSlider = document.getElementById('gainSlider');
+    const gainReadout = document.getElementById('gainReadout');
+    const deadzoneSlider = document.getElementById('deadzoneSlider');
+    const deadzoneReadout = document.getElementById('deadzoneReadout');
+    const axisCheckboxGrid = document.getElementById('axisCheckboxGrid');
+
+    senderCodeInput.value = senderCfg.code;
+    streamVideoToggle.checked = Boolean(senderCfg.streamVideo);
+    gainSlider.value = senderCfg.gain;
+    gainReadout.textContent = Number(senderCfg.gain).toFixed(1) + 'x';
+    deadzoneSlider.value = senderCfg.deadzone;
+    deadzoneReadout.textContent = Number(senderCfg.deadzone).toFixed(1) + '°';
+
+    function renderAxisGrid() {
+      axisCheckboxGrid.innerHTML = '';
+      for (const axis of AXES) {
+        const meta = AXIS_META[axis];
+        const card = document.createElement('div');
+        card.className = 'bg-cockpit-panel border border-cockpit-border rounded-xl p-2.5 flex flex-col justify-between gap-2';
+        card.innerHTML = `
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold text-slate-200">${meta.label}</span>
+            <span class="text-[10px] font-mono text-slate-500">${meta.sub}</span>
+          </div>
+          <div class="flex items-center justify-between text-xs pt-1 border-t border-cockpit-border/60">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-300">
+              <input type="checkbox" data-kind="en" data-axis="${axis}" ${senderCfg.en[axis] ? 'checked' : ''} class="w-4 h-4 accent-emerald-500 rounded" />
+              <span>On</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-slate-400">
+              <input type="checkbox" data-kind="inv" data-axis="${axis}" ${senderCfg.inv[axis] ? 'checked' : ''} class="w-4 h-4 accent-cyan-500 rounded" />
+              <span>Invert</span>
+            </label>
+          </div>
+        `;
+        axisCheckboxGrid.appendChild(card);
+      }
+    }
+    renderAxisGrid();
+
+    axisCheckboxGrid.addEventListener('change', (e) => {
+      const kind = e.target.dataset.kind;
+      const axis = e.target.dataset.axis;
+      if (kind && axis) {
+        senderCfg[kind][axis] = e.target.checked;
+        saveSenderConfig();
+      }
+    });
+
+    document.getElementById('presetSimRacingBtn').addEventListener('click', () => {
+      senderCfg.en = { yaw: true, pitch: true, roll: false, x: false, y: false, z: false };
+      saveSenderConfig();
+      renderAxisGrid();
+      showToast('Sim Racing Preset: Yaw + Pitch active', 'success');
+    });
+
+    document.getElementById('presetFull6DofBtn').addEventListener('click', () => {
+      senderCfg.en = { yaw: true, pitch: true, roll: true, x: true, y: true, z: true };
+      saveSenderConfig();
+      renderAxisGrid();
+      showToast('Full 6DoF enabled', 'info');
+    });
+
+    gainSlider.addEventListener('input', () => {
+      senderCfg.gain = parseFloat(gainSlider.value);
+      gainReadout.textContent = senderCfg.gain.toFixed(1) + 'x';
+      saveSenderConfig();
+    });
+
+    deadzoneSlider.addEventListener('input', () => {
+      senderCfg.deadzone = parseFloat(deadzoneSlider.value);
+      deadzoneReadout.textContent = senderCfg.deadzone.toFixed(1) + '°';
+      saveSenderConfig();
+    });
+
+    /* --- Sender PeerJS Host Management --- */
+    let senderPeer = null;
+    const activeDataConns = new Set();
+    const activeMediaCalls = new Map();
+    let localCameraStream = null;
+
+    function updateSenderBadge(state, text) {
+      const dot = document.getElementById('senderP2pDot');
+      const label = document.getElementById('senderP2pText');
+      label.textContent = text;
+      dot.className = 'w-1.5 h-1.5 rounded-full ' + (
+        state === 'live' ? 'bg-emerald-400 animate-pulse' :
+        state === 'ready' ? 'bg-cyan-400' :
+        state === 'error' ? 'bg-rose-500' : 'bg-amber-400'
+      );
+      document.getElementById('peerCountBadge').textContent = `${activeDataConns.size} PC${activeDataConns.size === 1 ? '' : 's'}`;
+    }
+
+    function destroySenderPeer() {
+      activeDataConns.forEach((c) => { try { c.close(); } catch (_) {} });
+      activeDataConns.clear();
+      activeMediaCalls.forEach((call) => { try { call.close(); } catch (_) {} });
+      activeMediaCalls.clear();
+      if (senderPeer) {
+        try { senderPeer.destroy(); } catch (_) {}
+        senderPeer = null;
+      }
+    }
+
+    function pushStreamToConnectedReceivers() {
+      if (!senderPeer || !senderCfg.streamVideo || !localCameraStream) return;
+      activeDataConns.forEach((conn) => {
+        if (!activeMediaCalls.has(conn.peer)) {
+          try {
+            const call = senderPeer.call(conn.peer, localCameraStream);
+            if (call) {
+              activeMediaCalls.set(conn.peer, call);
+              call.on('close', () => activeMediaCalls.delete(conn.peer));
+              call.on('error', () => activeMediaCalls.delete(conn.peer));
+            }
+          } catch (_) {}
+        }
+      });
+    }
+
+    function stopMediaCallsToReceivers() {
+      activeMediaCalls.forEach((call) => { try { call.close(); } catch (_) {} });
+      activeMediaCalls.clear();
+    }
+
+    function ensureSenderPeer() {
+      if (senderPeer && !senderPeer.destroyed) return;
+      const clean = sanitizeCode(senderCfg.code) || generateReadableCode();
+      senderCfg.code = clean;
+      senderCodeInput.value = clean;
+      saveSenderConfig();
+
+      updateSenderBadge('wait', 'Registering...');
+      try {
+        senderPeer = new Peer(PEER_PREFIX + clean, { debug: 1 });
+      } catch (err) {
+        updateSenderBadge('error', 'PeerJS Error');
+        return;
+      }
+
+      senderPeer.on('open', () => {
+        updateSenderBadge('ready', 'Ready for PC');
+      });
+
+      senderPeer.on('connection', (conn) => {
+        conn.on('open', () => {
+          activeDataConns.add(conn);
+          updateSenderBadge('live', `PC Linked (${activeDataConns.size})`);
+          showToast('PC Receiver connected!', 'success');
+          pushStreamToConnectedReceivers();
+        });
+
+        conn.on('data', (msg) => {
+          if (msg && msg.cmd === 'recenter') {
+            recenterSenderPose();
+          } else if (msg && msg.cmd === 'requestVideo') {
+            pushStreamToConnectedReceivers();
+          }
+        });
+
+        const cleanup = () => {
+          activeDataConns.delete(conn);
+          const call = activeMediaCalls.get(conn.peer);
+          if (call) { try { call.close(); } catch (_) {} activeMediaCalls.delete(conn.peer); }
+          updateSenderBadge(activeDataConns.size > 0 ? 'live' : 'ready',
+            activeDataConns.size > 0 ? `PC Linked (${activeDataConns.size})` : 'Ready for PC');
+        };
+        conn.on('close', cleanup);
+        conn.on('error', cleanup);
+      });
+
+      senderPeer.on('disconnected', () => {
+        updateSenderBadge('wait', 'Reconnecting...');
+        setTimeout(() => {
+          if (senderPeer && !senderPeer.destroyed && senderPeer.disconnected) {
+            try { senderPeer.reconnect(); } catch (_) {}
+          }
+        }, 1500);
+      });
+
+      senderPeer.on('error', (err) => {
+        if (err && err.type === 'unavailable-id') {
+          updateSenderBadge('error', 'Code In Use');
+          showToast('That pairing code is already active. Pick another code.', 'error');
+        } else {
+          updateSenderBadge('error', 'Signal Retry');
+        }
+      });
+    }
+
+    document.getElementById('applySenderCodeBtn').addEventListener('click', () => {
+      const clean = sanitizeCode(senderCodeInput.value);
+      if (clean.length < 3) {
+        showToast('Enter at least 3 letters/numbers for the room code.', 'error');
+        return;
+      }
+      senderCfg.code = clean;
+      senderCodeInput.value = clean;
+      saveSenderConfig();
+      destroySenderPeer();
+      ensureSenderPeer();
+      showToast(`Room code set to ${clean}`, 'success');
+    });
+
+    document.getElementById('newRandomCodeBtn').addEventListener('click', () => {
+      const clean = generateReadableCode();
+      senderCfg.code = clean;
+      senderCodeInput.value = clean;
+      saveSenderConfig();
+      destroySenderPeer();
+      ensureSenderPeer();
+      showToast(`New code: ${clean}`, 'info');
+    });
+
+    streamVideoToggle.addEventListener('change', () => {
+      senderCfg.streamVideo = streamVideoToggle.checked;
+      saveSenderConfig();
+      if (senderCfg.streamVideo) {
+        pushStreamToConnectedReceivers();
+        showToast('OBS Camera Streaming enabled', 'info');
+      } else {
+        stopMediaCallsToReceivers();
+        showToast('OBS Camera Streaming paused (Telemetry-only)', 'info');
+      }
+    });
+
+    /* --- Screen Wake Lock & OLED Blackout Mode --- */
+    let wakeLockSentinel = null;
+    async function acquireWakeLock() {
+      try {
+        if ('wakeLock' in navigator) {
+          wakeLockSentinel = await navigator.wakeLock.request('screen');
+        }
+      } catch (_) {}
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && senderTrackingActive) {
+        acquireWakeLock();
+      }
+    });
+
+    const oledOverlay = document.getElementById('oledOverlay');
+    const oledDriftBox = document.getElementById('oledDriftBox');
+    let oledPixelShiftTimer = null;
+    let lastOledTap = 0;
+
+    function setOledMode(active) {
+      if (active) {
+        oledOverlay.classList.remove('hidden');
+        acquireWakeLock();
+        oledPixelShiftTimer = setInterval(() => {
+          const dx = Math.round((Math.random() - 0.5) * 30);
+          const dy = Math.round((Math.random() - 0.5) * 40);
+          oledDriftBox.style.transform = `translate(${dx}px, ${dy}px)`;
+        }, 15000);
+      } else {
+        oledOverlay.classList.add('hidden');
+        if (oledPixelShiftTimer) clearInterval(oledPixelShiftTimer);
+      }
+    }
+
+    document.getElementById('oledBtn').addEventListener('click', () => setOledMode(true));
+    oledOverlay.addEventListener('click', () => {
+      const now = performance.now();
+      if (now - lastOledTap < 420) {
+        setOledMode(false);
+      }
+      lastOledTap = now;
+    });
+
+    /* --- MediaPipe FaceLandmarker 6DoF Decomposition & Loop --- */
+    let faceLandmarker = null;
+    let senderTrackingActive = false;
+    let hasInitialCenter = false;
+    let zeroPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
+    let latestRawPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
+
+    function recenterSenderPose() {
+      zeroPose = { ...latestRawPose };
+      hasInitialCenter = true;
+      showToast('Head view recentered', 'success');
+    }
+
+    document.getElementById('recenterBtn').addEventListener('click', recenterSenderPose);
+
+    /**
+     * Decompose MediaPipe's 4x4 column-major facial transformation matrix
+     * into intrinsic Y-X-Z Euler angles (Yaw, Pitch, Roll in degrees) and
+     * translation (X, Y, Z in cm), mirrored naturally for a front selfie camera.
+     */
+    function decomposeMediaPipeMatrix(m) {
+      const sx = Math.hypot(m[0], m[1], m[2]) || 1;
+      const sy = Math.hypot(m[4], m[5], m[6]) || 1;
+      const sz = Math.hypot(m[8], m[9], m[10]) || 1;
+
+      const r10 = m[1] / sx;
+      const r11 = m[5] / sy;
+      const r02 = m[8] / sz;
+      const r12 = m[9] / sz;
+      const r22 = m[10] / sz;
+
+      const RAD2DEG = 180 / Math.PI;
+      const yaw   = -Math.atan2(r02, r22) * RAD2DEG;
+      const pitch =  Math.atan2(-r12, Math.hypot(r02, r22)) * RAD2DEG;
+      const roll  = -Math.atan2(r10, r11) * RAD2DEG;
+
+      const x = -m[12];
+      const y =  m[13];
+      const z = -m[14];
+
+      return { x, y, z, yaw, pitch, roll };
+    }
+
+    function applyDeadzone(value, dz) {
+      if (dz <= 0) return value;
+      const abs = Math.abs(value);
+      if (abs <= dz) return 0;
+      return Math.sign(value) * (abs - dz);
+    }
+
+    const phoneVideo = document.getElementById('phoneVideo');
+    const senderBinaryBuf = new ArrayBuffer(48);
+    const senderBinaryView = new DataView(senderBinaryBuf);
+
+    let lastVideoTime = -1;
+    let lastMpTimestamp = -1;
+    let fpsCounter = 0;
+    let lastFpsStamp = performance.now();
+
+    function senderTrackingLoop() {
+      if (!senderTrackingActive) return;
+      const now = performance.now();
+
+      if (phoneVideo.readyState >= 2 && phoneVideo.currentTime !== lastVideoTime && now > lastMpTimestamp) {
+        lastVideoTime = phoneVideo.currentTime;
+        lastMpTimestamp = now;
+
+        const result = faceLandmarker.detectForVideo(phoneVideo, now);
+        const matrices = result && result.facialTransformationMatrixes;
+
+        if (matrices && matrices.length > 0) {
+          document.getElementById('faceLockBadge').textContent = 'Face Locked';
+          document.getElementById('faceLockBadge').className = 'text-emerald-400 font-semibold';
+
+          const raw = decomposeMediaPipeMatrix(matrices[0].data);
+          latestRawPose = raw;
+
+          if (!hasInitialCenter) {
+            zeroPose = { ...raw };
+            hasInitialCenter = true;
+          }
+
+          const g = senderCfg.gain;
+          const dzRot = senderCfg.deadzone;
+          const dzPos = senderCfg.deadzone * 0.25; // subtle cm deadzone scaled to degrees
+
+          const out = {};
+          for (const axis of AXES) {
+            if (!senderCfg.en[axis]) {
+              out[axis] = 0;
+              continue;
+            }
+            const delta = raw[axis] - zeroPose[axis];
+            const dz = (axis === 'yaw' || axis === 'pitch' || axis === 'roll') ? dzRot : dzPos;
+            let processed = applyDeadzone(delta, dz) * g;
+            if (senderCfg.inv[axis]) processed = -processed;
+            out[axis] = processed;
+          }
+
+          // Pack 48-byte binary (<6d: x, y, z, yaw, pitch, roll) for ultra-fast WebRTC transfer
+          senderBinaryView.setFloat64(0,  out.x, true);
+          senderBinaryView.setFloat64(8,  out.y, true);
+          senderBinaryView.setFloat64(16, out.z, true);
+          senderBinaryView.setFloat64(24, out.yaw, true);
+          senderBinaryView.setFloat64(32, out.pitch, true);
+          senderBinaryView.setFloat64(40, out.roll, true);
+
+          activeDataConns.forEach((conn) => {
+            if (conn.open) {
+              try { conn.send(senderBinaryBuf); } catch (_) {}
+            }
+          });
+
+          // Update Sender UI Telemetry
+          document.getElementById('sYaw').textContent   = `${out.yaw.toFixed(1)}°`;
+          document.getElementById('sPitch').textContent = `${out.pitch.toFixed(1)}°`;
+          document.getElementById('sRoll').textContent  = `${out.roll.toFixed(1)}°`;
+          document.getElementById('sX').textContent     = out.x.toFixed(1);
+          document.getElementById('sY').textContent     = out.y.toFixed(1);
+          document.getElementById('sZ').textContent     = out.z.toFixed(1);
+        } else {
+          document.getElementById('faceLockBadge').textContent = 'Searching Face...';
+          document.getElementById('faceLockBadge').className = 'text-amber-400';
+        }
+
+        fpsCounter++;
+        if (now - lastFpsStamp >= 500) {
+          const fps = Math.round((fpsCounter * 1000) / (now - lastFpsStamp));
+          document.getElementById('phoneFpsBadge').textContent = `${fps} FPS`;
+          fpsCounter = 0;
+          lastFpsStamp = now;
+        }
+      }
+
+      requestAnimationFrame(senderTrackingLoop);
+    }
+
+    const startTrackingBtn = document.getElementById('startTrackingBtn');
+    const startTrackingBtnLabel = document.getElementById('startTrackingBtnLabel');
+
+    startTrackingBtn.addEventListener('click', async () => {
+      if (senderTrackingActive) return;
+      startTrackingBtn.disabled = true;
+      document.getElementById('cameraErrorBox').classList.add('hidden');
+      const statusMsg = document.getElementById('cameraStatusMsg');
+
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error('Browser camera API unavailable. Ensure this page is opened over HTTPS on iOS Safari.');
+        }
+
+        // Request iPhone camera immediately inside user gesture so iOS Safari grants permission cleanly
+        statusMsg.textContent = 'Requesting Front Selfie Camera (60fps)...';
+        startTrackingBtnLabel.textContent = 'Starting Camera...';
+
+        localCameraStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: 'user',
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 60 }
+          }
+        });
+
+        phoneVideo.srcObject = localCameraStream;
+        await phoneVideo.play();
+
+        if (!faceLandmarker) {
+          statusMsg.textContent = 'Loading MediaPipe FaceLandmarker GPU Model...';
+          startTrackingBtnLabel.textContent = 'Loading GPU AI Model...';
+
+          const MP_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+          const visionPkg = await import(MP_CDN);
+          const FaceLandmarker = visionPkg.FaceLandmarker || (visionPkg.default && visionPkg.default.FaceLandmarker);
+          const FilesetResolver = visionPkg.FilesetResolver || (visionPkg.default && visionPkg.default.FilesetResolver);
+
+          const fileset = await FilesetResolver.forVisionTasks(`${MP_CDN}/wasm`);
+          try {
+            faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
+              baseOptions: {
+                modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task',
+                delegate: 'GPU'
+              },
+              outputFacialTransformationMatrixes: true,
+              outputFaceBlendshapes: false,
+              runningMode: 'VIDEO',
+              numFaces: 1
+            });
+          } catch (_) {
+            // Fallback to CPU delegate if WebGL2 delegate fails on an older browser
+            faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
+              baseOptions: {
+                modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task',
+                delegate: 'CPU'
+              },
+              outputFacialTransformationMatrixes: true,
+              outputFaceBlendshapes: false,
+              runningMode: 'VIDEO',
+              numFaces: 1
+            });
+          }
+        }
+
+        document.getElementById('cameraIdleBanner').classList.add('hidden');
+        await acquireWakeLock();
+        ensureSenderPeer();
+        pushStreamToConnectedReceivers();
+
+        senderTrackingActive = true;
+        startTrackingBtnLabel.textContent = '6DoF Tracking Running';
+        startTrackingBtn.classList.replace('from-emerald-500', 'from-slate-700');
+        startTrackingBtn.classList.replace('to-cyan-600', 'to-slate-800');
+        startTrackingBtn.classList.replace('text-slate-950', 'text-emerald-300');
+        showToast('6DoF GPU Head Tracking started!', 'success');
+
+        requestAnimationFrame(senderTrackingLoop);
+      } catch (err) {
+        startTrackingBtn.disabled = false;
+        startTrackingBtnLabel.textContent = 'Start Camera & Tracking';
+        const errBox = document.getElementById('cameraErrorBox');
+        const errDetail = document.getElementById('cameraErrorDetail');
+        errBox.classList.remove('hidden');
+        errDetail.textContent = `${err.message || err}. On iOS Safari, make sure you open the hosted HTTPS link and allow Camera permission.`;
+        showToast('Camera or AI model startup failed', 'error');
+      }
+    });
+
+    /* ===========================================================
+     * PART 2: PC RECEIVER / BRIDGE MODE (WebRTC + 3D + OpenTrack)
+     * =========================================================== */
+    const pcJoinCodeInput = document.getElementById('pcJoinCodeInput');
+    const obsUrlBox = document.getElementById('obsUrlBox');
+
+    if (paramJoin) {
+      pcJoinCodeInput.value = paramJoin;
+    } else {
+      const lastJoin = sanitizeCode(localStorage.getItem('simtrack_pc_code') || senderCfg.code);
+      pcJoinCodeInput.value = lastJoin;
+    }
+
+    function updateObsShareUrl() {
+      const code = sanitizeCode(pcJoinCodeInput.value) || 'CODE';
+      const base = window.location.origin + window.location.pathname;
+      obsUrlBox.value = `${base}?join=${code}&obs=1`;
+    }
+    pcJoinCodeInput.addEventListener('input', updateObsShareUrl);
+
+    document.getElementById('copyObsUrlBtn').addEventListener('click', () => {
+      updateObsShareUrl();
+      copyTextSafe(obsUrlBox.value, 'OBS Browser Source URL copied!');
+    });
+
+    /* --- Localhost WebSocket -> OpenTrack UDP Bridge --- */
+    let localWs = null;
+    const wsUrlInput = document.getElementById('wsUrlInput');
+    const wsToggleBtn = document.getElementById('wsToggleBtn');
+    const wsBridgeBadge = document.getElementById('wsBridgeBadge');
+
+    function connectLocalWs() {
+      if (localWs && (localWs.readyState === WebSocket.OPEN || localWs.readyState === WebSocket.CONNECTING)) {
+        localWs.close();
+        return;
+      }
+      const url = wsUrlInput.value.trim() || 'ws://127.0.0.1:8765';
+      wsBridgeBadge.textContent = 'Connecting...';
+      wsBridgeBadge.className = 'text-xs font-mono text-amber-400';
+
+      try {
+        localWs = new WebSocket(url);
+        localWs.binaryType = 'arraybuffer';
+      } catch (e) {
+        wsBridgeBadge.textContent = 'Invalid WS URL';
+        wsBridgeBadge.className = 'text-xs font-mono text-rose-400';
+        return;
+      }
+
+      localWs.onopen = () => {
+        wsBridgeBadge.textContent = 'LIVE -> UDP 4242';
+        wsBridgeBadge.className = 'text-xs font-mono text-emerald-400 font-bold';
+        wsToggleBtn.textContent = 'Disconnect';
+        showToast('Connected to Localhost OpenTrack Relay', 'success');
+      };
+
+      localWs.onclose = () => {
+        wsBridgeBadge.textContent = 'WS Disconnected';
+        wsBridgeBadge.className = 'text-xs font-mono text-slate-400';
+        wsToggleBtn.textContent = 'Connect WS';
+      };
+
+      localWs.onerror = () => {
+        wsBridgeBadge.textContent = 'Relay Offline';
+        wsBridgeBadge.className = 'text-xs font-mono text-rose-400';
+        showToast('Could not reach ws://127.0.0.1:8765 — start relay.py first', 'error');
+      };
+    }
+
+    wsToggleBtn.addEventListener('click', connectLocalWs);
+
+    // Expandable Python Relay Drawer
+    document.getElementById('toggleRelayScriptBtn').addEventListener('click', () => {
+      const drawer = document.getElementById('relayScriptDrawer');
+      const chev = document.getElementById('relayChevron');
+      drawer.classList.toggle('hidden');
+      chev.classList.toggle('rotate-180');
+    });
+
+    document.getElementById('copyRelayScriptBtn').addEventListener('click', () => {
+      const code = document.getElementById('pythonRelayCode').textContent;
+      copyTextSafe(code, '15-line Python UDP relay copied!');
+    });
+
+    /* --- OBS Clean Camera Overlay --- */
+    const obsCleanOverlay = document.getElementById('obsCleanOverlay');
+    const obsFullVideo = document.getElementById('obsFullVideo');
+    const obsWaitingBanner = document.getElementById('obsWaitingBanner');
+
+    function setObsCleanMode(on) {
+      if (on) {
+        obsCleanOverlay.classList.remove('hidden');
+      } else {
+        obsCleanOverlay.classList.add('hidden');
+      }
+    }
+
+    document.getElementById('enterObsCleanBtn').addEventListener('click', () => setObsCleanMode(true));
+    document.getElementById('exitObsCleanBtn').addEventListener('click', () => setObsCleanMode(false));
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !obsCleanOverlay.classList.contains('hidden')) {
+        setObsCleanMode(false);
+      }
+    });
+
+    /* --- PC Receiver PeerJS Client & Binary 6DoF Telemetry Decoder --- */
+    let pcPeer = null;
+    let pcConn = null;
+    let pcLocalZero = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
+    let pcLatestIncoming = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
+    let pcDisplayPose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
+
+    const pcForwardBuf = new ArrayBuffer(48);
+    const pcForwardView = new DataView(pcForwardBuf);
+
+    let packetCounter = 0;
+    setInterval(() => {
+      document.getElementById('pcPacketHzBadge').textContent = `${packetCounter} Hz`;
+      packetCounter = 0;
+    }, 1000);
+
+    function setPcStatus(state, label) {
+      const dot = document.getElementById('pcP2pDot');
+      const txt = document.getElementById('pcP2pText');
+      txt.textContent = label;
+      dot.className = 'w-2 h-2 rounded-full ' + (
+        state === 'live' ? 'bg-emerald-400 animate-pulse' :
+        state === 'wait' ? 'bg-amber-400 animate-pulse' :
+        state === 'error' ? 'bg-rose-500' : 'bg-slate-500'
+      );
+    }
+
+    function updateDualBar(barEl, value, maxAbs) {
+      const clamped = Math.max(-maxAbs, Math.min(maxAbs, value));
+      const pct = (Math.abs(clamped) / maxAbs) * 50;
+      if (clamped >= 0) {
+        barEl.style.left = '50%';
+        barEl.style.width = `${pct}%`;
+      } else {
+        barEl.style.left = `${50 - pct}%`;
+        barEl.style.width = `${pct}%`;
+      }
+    }
+
+    function handleIncomingPose(x, y, z, yaw, pitch, roll) {
+      packetCounter++;
+      pcLatestIncoming = { x, y, z, yaw, pitch, roll };
+
+      const adj = {
+        x: x - pcLocalZero.x,
+        y: y - pcLocalZero.y,
+        z: z - pcLocalZero.z,
+        yaw: yaw - pcLocalZero.yaw,
+        pitch: pitch - pcLocalZero.pitch,
+        roll: roll - pcLocalZero.roll
+      };
+      pcDisplayPose = adj;
+
+      // Forward binary 48-byte little-endian <6d packet to localhost WebSocket relay if open
+      if (localWs && localWs.readyState === WebSocket.OPEN) {
+        pcForwardView.setFloat64(0,  adj.x, true);
+        pcForwardView.setFloat64(8,  adj.y, true);
+        pcForwardView.setFloat64(16, adj.z, true);
+        pcForwardView.setFloat64(24, adj.yaw, true);
+        pcForwardView.setFloat64(32, adj.pitch, true);
+        pcForwardView.setFloat64(40, adj.roll, true);
+        try { localWs.send(pcForwardBuf); } catch (_) {}
+      }
+
+      // Update Dashboard Readouts & Bars
+      const fmtDeg = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}°`;
+      document.getElementById('rYawVal').textContent   = fmtDeg(adj.yaw);
+      document.getElementById('rPitchVal').textContent = fmtDeg(adj.pitch);
+      document.getElementById('rRollVal').textContent  = fmtDeg(adj.roll);
+      document.getElementById('rXVal').textContent     = adj.x.toFixed(1);
+      document.getElementById('rYVal').textContent     = adj.y.toFixed(1);
+      document.getElementById('rZVal').textContent     = adj.z.toFixed(1);
+
+      updateDualBar(document.getElementById('rYawBar'),   adj.yaw,   60);
+      updateDualBar(document.getElementById('rPitchBar'), adj.pitch, 45);
+      updateDualBar(document.getElementById('rRollBar'),  adj.roll,  45);
+    }
+
+    function connectPcToSender(codeRaw) {
+      const code = sanitizeCode(codeRaw);
+      if (code.length < 3) {
+        showToast('Enter the pairing code shown on your iPhone', 'error');
+        return;
+      }
+      pcJoinCodeInput.value = code;
+      try { localStorage.setItem('simtrack_pc_code', code); } catch (_) {}
+      updateObsShareUrl();
+
+      if (pcConn) { try { pcConn.close(); } catch (_) {} pcConn = null; }
+      if (pcPeer) { try { pcPeer.destroy(); } catch (_) {} pcPeer = null; }
+
+      setPcStatus('wait', `Dialing ${code}...`);
+      document.getElementById('obsWaitingSub').textContent = `Connecting to iPhone room ${code}...`;
+
+      pcPeer = new Peer({ debug: 1 });
+
+      pcPeer.on('open', () => {
+        // Low-latency unordered WebRTC DataChannel (UDP-like behavior)
+        const conn = pcPeer.connect(PEER_PREFIX + code, {
+          reliable: false,
+          serialization: 'raw'
+        });
+        pcConn = conn;
+
+        conn.on('open', () => {
+          setPcStatus('live', `Linked: ${code}`);
+          showToast(`Connected to iPhone (${code})`, 'success');
+          if (paramObs || !obsCleanOverlay.classList.contains('hidden')) {
+            try { conn.send(JSON.stringify({ cmd: 'requestVideo' })); } catch (_) {}
+          }
+        });
+
+        conn.on('data', (payload) => {
+          let buf = null;
+          if (payload instanceof ArrayBuffer) {
+            buf = payload;
+          } else if (ArrayBuffer.isView(payload)) {
+            buf = payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength);
+          }
+          if (buf && buf.byteLength === 48) {
+            const dv = new DataView(buf);
+            handleIncomingPose(
+              dv.getFloat64(0, true),
+              dv.getFloat64(8, true),
+              dv.getFloat64(16, true),
+              dv.getFloat64(24, true),
+              dv.getFloat64(32, true),
+              dv.getFloat64(40, true)
+            );
+          }
+        });
+
+        conn.on('close', () => setPcStatus('idle', 'iPhone Disconnected'));
+        conn.on('error', () => setPcStatus('error', 'Link Dropped'));
+      });
+
+      // Receive incoming WebRTC Camera MediaStream for OBS Clean Feed & PiP preview
+      pcPeer.on('call', (call) => {
+        call.answer();
+        call.on('stream', (remoteStream) => {
+          const pipWrap = document.getElementById('pcPipWrap');
+          const pipVideo = document.getElementById('pcPreviewVideo');
+          pipVideo.srcObject = remoteStream;
+          pipWrap.classList.remove('hidden');
+
+          obsFullVideo.srcObject = remoteStream;
+          obsWaitingBanner.classList.add('hidden');
+        });
+        call.on('close', () => {
+          document.getElementById('pcPipWrap').classList.add('hidden');
+          obsWaitingBanner.classList.remove('hidden');
+        });
+      });
+
+      pcPeer.on('error', (err) => {
+        if (err && err.type === 'peer-unavailable') {
+          setPcStatus('error', 'Room Not Found');
+          if (paramObs) {
+            // Auto-retry every 3s in OBS Browser Source mode so OBS connects seamlessly once iPhone opens
+            setTimeout(() => connectPcToSender(code), 3000);
+          } else {
+            showToast(`iPhone code "${code}" not online yet. Open the page on your iPhone first.`, 'error');
+          }
+        } else {
+          setPcStatus('error', 'WebRTC Error');
+        }
+      });
+    }
+
+    document.getElementById('pcConnectBtn').addEventListener('click', () => {
+      connectPcToSender(pcJoinCodeInput.value);
+    });
+
+    document.getElementById('pcRemoteRecenterBtn').addEventListener('click', () => {
+      pcLocalZero = { ...pcLatestIncoming };
+      showToast('PC Receiver zero offset calibrated', 'info');
+    });
+
+    /* ===========================================================
+     * PART 3: THREE.JS 3D MOTORSPORT HELMET ORIENTATION VISUALIZER
+     * =========================================================== */
+    let threeReady = false;
+    let scene, camera, renderer, helmetGroup;
+    let orbitYaw = 0, orbitPitch = 0.12, isDraggingCanvas = false, prevMouse = { x: 0, y: 0 };
+
+    function initThreeHelmetIfNeeded() {
+      if (threeReady || typeof THREE === 'undefined') return;
+      threeReady = true;
+
+      const wrap = document.getElementById('helmetCanvasWrap');
+      const canvas = document.getElementById('helmetCanvas');
+
+      scene = new THREE.Scene();
+
+      camera = new THREE.PerspectiveCamera(42, wrap.clientWidth / wrap.clientHeight, 0.1, 100);
+      camera.position.set(0, 0.35, 4.2);
+
+      renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(wrap.clientWidth, wrap.clientHeight, false);
+
+      // Cockpit floor reference grid
+      const grid = new THREE.GridHelper(6, 12, 0x06b6d4, 0x1e293b);
+      grid.position.y = -1.25;
+      scene.add(grid);
+
+      // Studio lighting
+      const keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
+      keyLight.position.set(3, 5, 4);
+      scene.add(keyLight);
+
+      const rimLight = new THREE.DirectionalLight(0x06b6d4, 0.85);
+      rimLight.position.set(-4, 2, -3);
+      scene.add(rimLight);
+
+      const fillLight = new THREE.AmbientLight(0x94a3b8, 0.55);
+      scene.add(fillLight);
+
+      // Build stylized 3D Sim Racing Helmet Group
+      helmetGroup = new THREE.Group();
+
+      const shellMat = new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        roughness: 0.28,
+        metalness: 0.45
+      });
+      const shell = new THREE.Mesh(new THREE.SphereGeometry(0.88, 32, 28), shellMat);
+      shell.scale.set(0.92, 1.0, 1.08);
+      helmetGroup.add(shell);
+
+      // Chin bar
+      const chinMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.35, metalness: 0.5 });
+      const chin = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.62, 0.52, 24, 1, false, -Math.PI * 0.42, Math.PI * 0.84), chinMat);
+      chin.position.set(0, -0.32, 0.24);
+      helmetGroup.add(chin);
+
+      // Visor (iridescent cyan/emerald tint)
+      const visorMat = new THREE.MeshStandardMaterial({
+        color: 0x06b6d4,
+        emissive: 0x042f2e,
+        roughness: 0.12,
+        metalness: 0.85
+      });
+      const visor = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.85, 0.84, 0.42, 28, 1, false, -Math.PI * 0.38, Math.PI * 0.76),
+        visorMat
+      );
+      visor.position.set(0, 0.06, 0.14);
+      helmetGroup.add(visor);
+
+      // Top racing stripe
+      const stripeMat = new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x064e3b, roughness: 0.3 });
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.96, 1.72), stripeMat);
+      stripe.position.set(0, 0.45, -0.02);
+      helmetGroup.add(stripe);
+
+      // Forward sight vector nose cone
+      const pointerMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+      const pointer = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.38, 12), pointerMat);
+      pointer.rotation.x = Math.PI / 2;
+      pointer.position.set(0, 0.05, 1.25);
+      helmetGroup.add(pointer);
+
+      scene.add(helmetGroup);
+
+      // Interactive mouse/touch orbit camera controls
+      const onDown = (x, y) => { isDraggingCanvas = true; prevMouse = { x, y }; };
+      const onMove = (x, y) => {
+        if (!isDraggingCanvas) return;
+        orbitYaw   += (x - prevMouse.x) * 0.008;
+        orbitPitch = Math.max(-0.6, Math.min(0.8, orbitPitch + (y - prevMouse.y) * 0.008));
+        prevMouse = { x, y };
+      };
+      const onUp = () => { isDraggingCanvas = false; };
+
+      canvas.addEventListener('mousedown', (e) => onDown(e.clientX, e.clientY));
+      window.addEventListener('mousemove', (e) => onMove(e.clientX, e.clientY));
+      window.addEventListener('mouseup', onUp);
+
+      canvas.addEventListener('touchstart', (e) => {
+        if (e.touches.length === 1) onDown(e.touches[0].clientX, e.touches[0].clientY);
+      }, { passive: true });
+      canvas.addEventListener('touchmove', (e) => {
+        if (e.touches.length === 1) onMove(e.touches[0].clientX, e.touches[0].clientY);
+      }, { passive: true });
+      canvas.addEventListener('touchend', onUp);
+    }
+
+    function resizeThreeHelmet() {
+      if (!threeReady || !renderer || !camera) return;
+      const wrap = document.getElementById('helmetCanvasWrap');
+      const w = wrap.clientWidth || 400;
+      const h = wrap.clientHeight || 260;
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    }
+
+    window.addEventListener('resize', resizeThreeHelmet);
+
+    function animateThreeLoop() {
+      requestAnimationFrame(animateThreeLoop);
+      if (!threeReady || currentRole !== 'pc') return;
+
+      const DEG2RAD = Math.PI / 180;
+      const targetYaw   = -pcDisplayPose.yaw * DEG2RAD;
+      const targetPitch = -pcDisplayPose.pitch * DEG2RAD;
+      const targetRoll  =  pcDisplayPose.roll * DEG2RAD;
+
+      // Smooth interpolation for fluid 3D visual feedback
+      helmetGroup.rotation.order = 'YXZ';
+      helmetGroup.rotation.y += (targetYaw   - helmetGroup.rotation.y) * 0.35;
+      helmetGroup.rotation.x += (targetPitch - helmetGroup.rotation.x) * 0.35;
+      helmetGroup.rotation.z += (targetRoll  - helmetGroup.rotation.z) * 0.35;
+
+      const tx = Math.max(-0.8, Math.min(0.8, pcDisplayPose.x * 0.03));
+      const ty = Math.max(-0.6, Math.min(0.6, pcDisplayPose.y * 0.03));
+      const tz = Math.max(-0.8, Math.min(0.8, -pcDisplayPose.z * 0.03));
+      helmetGroup.position.lerp(new THREE.Vector3(tx, ty, tz), 0.35);
+
+      const radius = 4.2;
+      camera.position.x = Math.sin(orbitYaw) * Math.cos(orbitPitch) * radius;
+      camera.position.y = Math.sin(orbitPitch) * radius;
+      camera.position.z = Math.cos(orbitYaw) * Math.cos(orbitPitch) * radius;
+      camera.lookAt(0, 0, 0);
+
+      renderer.render(scene, camera);
+    }
+
+    /* ===========================================================
+     * BOOTSTRAP ON WINDOW LOAD
+     * =========================================================== */
+    window.onload = function () {
+      setRole(currentRole);
+      animateThreeLoop();
+
+      if (paramObs) {
+        setObsCleanMode(true);
+      }
+      if (paramJoin) {
+        connectPcToSender(paramJoin);
+      }
+    };
+  </script>
+</body>
+</html>
